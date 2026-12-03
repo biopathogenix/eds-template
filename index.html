@@ -379,7 +379,7 @@
         <hr class="sep" />
         <label for="assignedTask">Task</label>
         <select id="assignedTask"><option value="UNKNOWN" selected>UNKNOWN</option><option value="NTC">NTC</option><option value="STANDARD">STANDARD</option></select>
-        <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;font-weight:600;cursor:pointer;"><input type="checkbox" id="allVialsMode" style="margin-top:3px;" /><span>Use all vials of the selected panel<br>
+        <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;font-weight:600;cursor:pointer;"><input type="checkbox" id="allVialsMode" style="margin-top:3px;" /><span>Use all vials of the selected panel<br><small class="muted">Fill each vial consecutively; number of wells is per vial.</small>
         </span></label>
         <label for="activePanel" style="margin-top:10px;">Panel / PIS for manual assignment</label>
         <select id="activePanel"><option value="">Import a configuration first</option></select>
@@ -405,10 +405,11 @@
   <fieldset>
     <legend><span class="step-num">4</span> Export QuantStudio Plate Setup</legend>
     <div class="grid-3">
-      <div><label for="instrumentType">Instrument</label><select id="instrumentType"><option value="QuantStudio 5" selected>QuantStudio 5</option><option value="QuantStudio 3">QuantStudio 3</option></select></div>
+      <div><label for="instrumentType">Instrument</label><select id="instrumentType"><option value="QuantStudio 5" selected>QuantStudio 5</option><option value="QuantStudio 3">QuantStudio 3</option><option value="QuantStudio 6">QuantStudio 6 Flex</option><option value="QuantStudio 7">QuantStudio 7 Flex</option><option value="QuantStudio12KFlex">QuantStudio 12K Flex</option></select></div>
       <div><label for="passiveReference">Passive reference</label><select id="passiveReference"><option value="None" selected>None</option><option value="ROX">ROX</option></select></div>
       <div><label for="quencher">Quencher</label><select id="quencher"><option value="NONE" selected>NONE</option><option value="NFQ-MGB">NFQ-MGB</option><option value="TAMRA">TAMRA</option></select></div>
     </div>
+    <div id="instrumentHint" class="preview-box" role="status"></div>
      <div class="export-bar" style="margin-top:1rem;">
       <button id="processBtn">⬇ Download Plate Layout (.txt)</button>
     </div>
@@ -1220,22 +1221,22 @@ Campylobacter coli\tVIC\tVial 4`.replace(/\t/g,'\t');
       if(!Number.isInteger(count)||count<1) throw new Error('Enter a whole number of wells (replicates).');
       const direction=$('fillDirection').value;
       const cols=getCols(), rows=getRows();
-      const r0=Math.floor(parsedStart/cols), c0=parsedStart%cols;
       const horizontal=direction!=='vertical';
-      const lineLen=horizontal?cols-c0:rows-r0, lines=horizontal?rows-r0:cols-c0;
-      if(count>lineLen) throw new Error(`Only ${lineLen} wells fit per ${horizontal?'row':'column'} from ${wellName(parsedStart)}. Reduce the number of wells or move the start well.`);
-      if(vials.length>lines) throw new Error(`${vials.length} vials need ${vials.length} ${horizontal?'rows':'columns'}, but only ${lines} remain from ${wellName(parsedStart)}.`);
+      const firstOrder=horizontal?parsedStart:(parsedStart%cols)*rows+Math.floor(parsedStart/cols);
+      const total=count*vials.length, remaining=templateWellCount-firstOrder;
+      if(total>remaining) throw new Error(`${vials.length} vials × ${count} replicates require ${total} wells, but only ${remaining} wells remain from ${wellName(parsedStart)} in ${direction} order.`);
       const prefix=$('studyPrefix').value.trim()||'sample', task=$('assignedTask').value;
       const positions=[];
       vials.forEach(([v,ids],k)=>{
         for(let n=0;n<count;n++){
-          const pos=horizontal?(r0+k)*cols+(c0+n):(r0+n)*cols+(c0+k);
+          const order=firstOrder+k*count+n;
+          const pos=horizontal?order:(order%rows)*cols+Math.floor(order/rows);
           positions.push(pos);
           wellAssignments.set(pos,{sample:`${prefix}_${n+1}`,task,targetIds:[...ids]});
         }
       });
       selectedWells=new Set(positions);
-      $('editMessage').textContent=`Filled ${vials.length} vial(s) × ${count} replicate(s), one ${horizontal?'row':'column'} per vial, from ${wellName(parsedStart)} (${positions.length} wells).`;
+      $('editMessage').textContent=`Filled ${vials.length} vial(s) × ${count} replicate(s) sequentially in ${direction} order, from ${wellName(parsedStart)} to ${wellName(positions[positions.length-1])} (${positions.length} wells).`;
       renderPlate();
     }
     $('allVialsMode').addEventListener('change',()=>{
@@ -1570,12 +1571,20 @@ Campylobacter coli\tVIC\tVial 4`.replace(/\t/g,'\t');
       downloadTextFile('QuantStudio_Sample_Comments.tsv', sampleLines.join('\r\n')+'\r\n');
     }
 
+    const flexInstrument = () => ['QuantStudio 6','QuantStudio 7','QuantStudio12KFlex'].includes($('instrumentType').value);
+    function updateInstrumentHint() {
+      const model = $('instrumentType').selectedOptions[0].textContent;
+      $('instrumentHint').textContent = model + ': ' + templateWellCount + '-well plate. Create a matching non-genotyping experiment in the instrument software before importing the TXT. ' + (flexInstrument() ? 'Flex desktop format: one-based well numbers; no passive reference is exported as a blank field. Confirm reporter/quencher names in the instrument dye library.' : 'Original QS3/QS5 export format.');
+    }
+    $('instrumentType').addEventListener('change', updateInstrumentHint);
+    $('plateFormat').addEventListener('change', () => setTimeout(updateInstrumentHint, 0));
     $('processBtn').onclick=()=>{
       try {
         if(!wellAssignments.size)throw new Error('Assign samples and targets to the plate first.');
         const illegal=/[\\\t\r\n*\[\],]/;
         const assignments=[];
         for(const [index, a] of [...wellAssignments].sort((a,b)=>a[0]-b[0])) {
+          if(flexInstrument() && a.sample.length>100) throw new Error(`Sample name exceeds 100 characters in ${wellName(index)}.`);
           if(!a.sample||illegal.test(a.sample))throw new Error(`Invalid sample name in ${wellName(index)}. Avoid commas, tabs, brackets, asterisks and backslashes.`);
           validateTargetCombo(a.targetIds);
           for(const id of a.targetIds) {
@@ -1583,18 +1592,21 @@ Campylobacter coli\tVIC\tVial 4`.replace(/\t/g,'\t');
             // Target name is normalized for import; original remains in the PIS preview.
             const targetName=t.target.replace(/,\s*/g,'_');
             if(illegal.test(targetName))throw new Error(`Unsupported target name: ${t.target}`);
-            assignments.push([index+1,a.sample,'','','',targetName,'',a.task,t.dye.toUpperCase(),$('quencher').value,'',targetProvenanceComment(t)].join('\t'));
+            if(flexInstrument() && targetName.length>100) throw new Error(`Target name exceeds 100 characters: ${targetName}`);
+            const comment = flexInstrument() ? targetProvenanceComment(t).replace(/[\\*\[\],]/g, '_').replace(/[^\x20-\x7E]/g, '?') : targetProvenanceComment(t);
+            if(flexInstrument() && /[^\x20-\x7E]/.test(a.sample+targetName+t.dye)) throw new Error('Flex TXT requires ASCII sample, target and dye names.');
+            assignments.push([index+1,a.sample,'','','',targetName,'',a.task,t.dye.toUpperCase(),$('quencher').value,'',comment].join('\t'));
           }
         }
         const lines=[
           '* Instrument Type = '+$('instrumentType').value,
-          '* Passive Reference = '+$('passiveReference').value,
+          '* Passive Reference = '+(flexInstrument() && $('passiveReference').value==='None' ? '' : $('passiveReference').value),
           '[Sample Setup]',
           ['Well','Sample Name','Sample Color','Biogroup Name','Biogroup Color','Target Name','Target Color','Task','Reporter','Quencher','Quantity','Comments'].join('\t'),
           ...assignments
         ];
         const txt=lines.join('\r\n')+'\r\n';
-        const file='QuantStudio_'+templateWellCount+'well_custom_plate_setup.txt';
+        const file=$('instrumentType').value.replace(/\s+/g,'_')+'_'+templateWellCount+'well_custom_plate_setup.txt';
         downloadTextFile(file,txt);
         exportAdvancedComments();
         log('Also exported separate target and sample Comments TSV files for the two Advanced Setup tables.');
@@ -1602,7 +1614,7 @@ Campylobacter coli\tVIC\tVial 4`.replace(/\t/g,'\t');
       }catch(err){log('Export blocked: '+err.message);showNotice(err.message);}
     };
 
-    updateStartWells();renderTargetPicks();renderPlate();
+    updateStartWells();renderTargetPicks();renderPlate();updateInstrumentHint();
   </script>
 </body>
 </html>
